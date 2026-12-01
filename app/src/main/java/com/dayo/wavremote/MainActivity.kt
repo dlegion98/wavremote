@@ -81,6 +81,8 @@ private fun Root(vm: AppViewModel = viewModel()) {
         )
     }
     // The Surface sets the default text colour for every screen (light on dark).
+    // AdaptiveRoot works out whether the window is wide (an unfolded phone) and re-checks on every fold.
+    AdaptiveRoot {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         AnimatedContent(
             targetState = vm.screen,
@@ -89,18 +91,22 @@ private fun Root(vm: AppViewModel = viewModel()) {
             },
             label = "screen",
         ) { s ->
+            // Single-column screens are centred with a readable width on wide screens; on a
+            // narrow phone CenteredColumn changes nothing.
             when (s) {
-                Screen.Connect -> ConnectScreen(vm)
-                Screen.Starting -> StartingScreen(vm)
+                Screen.Connect -> CenteredColumn { ConnectScreen(vm) }
+                Screen.Starting -> CenteredColumn { StartingScreen(vm) }
                 is Screen.Login -> {
                     BackHandler { vm.backToConnect() }
-                    LoginScreen(vm, s.host)
+                    CenteredColumn { LoginScreen(vm, s.host) }
                 }
                 Screen.Main -> MainScreen(vm)
                 is Screen.Settings -> {
                     BackHandler { vm.closeSettings() }
                     val page = s.page
-                    if (page == null) SettingsListScreen(vm) else SettingsRouter(vm, page)
+                    CenteredColumn(READABLE_WIDTH + 80.dp) {
+                        if (page == null) SettingsListScreen(vm) else SettingsRouter(vm, page)
+                    }
                 }
                 Screen.WebSettings -> {
                     BackHandler { vm.closeWebSettings() }
@@ -108,5 +114,6 @@ private fun Root(vm: AppViewModel = viewModel()) {
                 }
             }
         }
+    }
     }
 }

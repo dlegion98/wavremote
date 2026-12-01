@@ -79,6 +79,8 @@ import androidx.compose.material.icons.rounded.NetworkWifi
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 
 private data class TabSpec(val tab: Tab, val label: String, val on: ImageVector, val off: ImageVector)
 
@@ -111,62 +113,106 @@ fun MainScreen(vm: AppViewModel) {
         }
     }
 
+    val wide = LocalWide.current
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            // Flat tab bar: hairline top border, accent marker over the active tab, no pill indicator.
-            Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(Modifier.fillMaxWidth().navigationBarsPadding().height(62.dp)) {
-                    TABS.forEach { t ->
-                        val sel = vm.tab == t.tab
-                        val c by animateColorAsState(
-                            if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            tween(200), label = "tabColor")
-                        val marker by animateDpAsState(if (sel) 32.dp else 0.dp, tween(220), label = "tabMarker")
-                        Column(
-                            Modifier.weight(1f).fillMaxHeight().clickable { vm.tab = t.tab },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Box(Modifier.width(marker).height(3.dp).background(MaterialTheme.colorScheme.primary))
-                            Spacer(Modifier.height(7.dp))
-                            Icon(if (sel) t.on else t.off, contentDescription = null, tint = c, modifier = Modifier.size(24.dp))
-                            Spacer(Modifier.height(3.dp))
-                            Text(t.label, style = MaterialTheme.typography.labelSmall, color = c,
-                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
-                        }
+        bottomBar = { if (!wide) BottomTabBar(vm) },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { padding ->
+        Row(Modifier.fillMaxSize().padding(padding)) {
+            // Unfolded: tabs move to a rail down the left edge instead of the bottom bar.
+            if (wide) SideRail(vm)
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (vm.away) Row(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer)
+                        .clickable { vm.openSettings(SettingsPage.AWAY) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Public, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Away from home, connected through Tailscale or your VPN", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+                AnimatedContent(
+                    targetState = vm.tab,
+                    transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(100)) },
+                    label = "tab",
+                ) { tab ->
+                    when (tab) {
+                        Tab.HOME -> DashboardHome(vm)
+                        Tab.DEVICES -> DevicesTab(vm)
+                        // Single-column tabs stay a readable width when the phone is unfolded.
+                        Tab.WIFI -> CenteredColumn(READABLE_WIDTH + 80.dp) { WifiTab(vm) }
+                        Tab.MORE -> CenteredColumn(READABLE_WIDTH + 80.dp) { MoreTab(vm) }
                     }
                 }
             }
-        },
-        snackbarHost = { SnackbarHost(snackbar) },
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (vm.away) Row(
-                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer)
-                    .clickable { vm.openSettings(SettingsPage.AWAY) }
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Public, null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(10.dp))
-                Text("Away from home, connected through Tailscale or your VPN", style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer)
-            }
-            AnimatedContent(
-                targetState = vm.tab,
-                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(100)) },
-                label = "tab",
-            ) { tab ->
-                when (tab) {
-                    Tab.HOME -> DashboardHome(vm)
-                    Tab.DEVICES -> DevicesTab(vm)
-                    Tab.WIFI -> WifiTab(vm)
-                    Tab.MORE -> MoreTab(vm)
+        }
+    }
+}
+
+/** Flat tab bar: hairline top border, accent marker over the active tab, no pill indicator. */
+@Composable
+private fun BottomTabBar(vm: AppViewModel) {
+    Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().height(62.dp)) {
+            TABS.forEach { t ->
+                val sel = vm.tab == t.tab
+                val c by animateColorAsState(
+                    if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tween(200), label = "tabColor")
+                val marker by animateDpAsState(if (sel) 32.dp else 0.dp, tween(220), label = "tabMarker")
+                Column(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .selectable(selected = sel, role = Role.Tab, onClick = { vm.tab = t.tab }),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.width(marker).height(3.dp).background(MaterialTheme.colorScheme.primary))
+                    Spacer(Modifier.height(7.dp))
+                    Icon(if (sel) t.on else t.off, contentDescription = null, tint = c, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.height(3.dp))
+                    Text(t.label, style = MaterialTheme.typography.labelSmall, color = c,
+                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
                 }
             }
         }
+    }
+}
+
+/** The same tabs as a flat rail down the left edge, for wide screens. Accent marker on the left of the active tab. */
+@Composable
+private fun SideRail(vm: AppViewModel) {
+    Row(Modifier.fillMaxHeight().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        Column(
+            Modifier.width(88.dp).fillMaxHeight().padding(top = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TABS.forEach { t ->
+                val sel = vm.tab == t.tab
+                val c by animateColorAsState(
+                    if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tween(200), label = "railColor")
+                val marker by animateDpAsState(if (sel) 32.dp else 0.dp, tween(220), label = "railMarker")
+                Box(
+                    Modifier.fillMaxWidth().height(72.dp)
+                        .selectable(selected = sel, role = Role.Tab, onClick = { vm.tab = t.tab }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.align(Alignment.CenterStart).width(3.dp).height(marker)
+                        .background(MaterialTheme.colorScheme.primary))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(if (sel) t.on else t.off, contentDescription = null, tint = c, modifier = Modifier.size(26.dp))
+                        Spacer(Modifier.height(4.dp))
+                        Text(t.label, style = MaterialTheme.typography.labelMedium, color = c,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium)
+                    }
+                }
+            }
+        }
+        Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
     }
 }
 

@@ -60,6 +60,14 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.key
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,9 +99,13 @@ fun deviceIcon(d: Device): ImageVector {
 fun DevicesTab(vm: AppViewModel) {
     LaunchedEffect(Unit) { vm.refreshDevices(quiet = vm.devices != null) }
     val list = vm.devices
-    var selectedMac by remember { mutableStateOf<String?>(null) }
-    var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf("All") }
+    // Saveable so the open device, search and filter survive folding or unfolding the phone.
+    var selectedMac by rememberSaveable { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf("All") }
+    val listState = rememberLazyListState()
+    val detailScroll = rememberScrollState()
+    val wide = LocalWide.current
     val sort = vm.deviceSort
     val ctx = LocalContext.current
     // Home can ask for one device to be opened straight away.
@@ -120,7 +132,10 @@ fun DevicesTab(vm: AppViewModel) {
         else -> l.sortedBy { it.name.lowercase() }
     }.sortedBy { if (vm.isFavourite(it)) 0 else 1 }
 
+    val deviceList: @Composable (Modifier) -> Unit = { listModifier ->
     LazyColumn(
+        modifier = listModifier,
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -197,7 +212,8 @@ fun DevicesTab(vm: AppViewModel) {
                     )
                     online.forEachIndexed { i, d ->
                         if (i > 0) GroupDivider()
-                        DeviceRow(d, vm.isFavourite(d), vm.seen[DeviceBook.key(d.mac)]?.last) { selectedMac = d.mac }
+                        DeviceRow(d, vm.isFavourite(d), vm.seen[DeviceBook.key(d.mac)]?.last,
+                            selected = wide && d.mac == selectedMac) { selectedMac = d.mac }
                     }
                 }
             }
@@ -206,14 +222,47 @@ fun DevicesTab(vm: AppViewModel) {
                 Group {
                     offline.forEachIndexed { i, d ->
                         if (i > 0) GroupDivider()
-                        DeviceRow(d, vm.isFavourite(d), vm.seen[DeviceBook.key(d.mac)]?.last) { selectedMac = d.mac }
+                        DeviceRow(d, vm.isFavourite(d), vm.seen[DeviceBook.key(d.mac)]?.last,
+                            selected = wide && d.mac == selectedMac) { selectedMac = d.mac }
                     }
                 }
             }
         }
     }
+    }
 
     val selected = list?.let { (it.online + it.offline).firstOrNull { d -> d.mac == selectedMac } }
+    if (wide) {
+        // Unfolded: the list on the left, the chosen device's details in a panel on the right.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Row(Modifier.widthIn(max = WIDE_CONTENT_WIDTH).fillMaxSize().padding(end = 16.dp)) {
+                deviceList(Modifier.weight(1f).fillMaxHeight())
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().verticalScroll(detailScroll).padding(top = 20.dp, bottom = 24.dp),
+                ) {
+                    if (selected != null && list != null) {
+                        Box(Modifier.fillMaxWidth().card().padding(top = 16.dp)) {
+                            // Keyed so open dialogs don't carry over when another device is picked.
+                            key(selected.mac) {
+                                DeviceSheet(vm, selected, list, onDone = { selectedMac = null }, onClose = { selectedMac = null })
+                            }
+                        }
+                    } else {
+                        Group {
+                            GroupRow(
+                                if (list == null) "Loading devices" else "Pick a device",
+                                "Its details, speed limit and blocking appear here.",
+                                icon = Icons.Rounded.Devices,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    deviceList(Modifier)
+
     if (selected != null && list != null) {
         ModalBottomSheet(
             onDismissRequest = { selectedMac = null },
@@ -227,9 +276,10 @@ fun DevicesTab(vm: AppViewModel) {
 }
 
 @Composable
-private fun DeviceRow(d: Device, favourite: Boolean, lastSeen: Long?, onClick: () -> Unit) {
+private fun DeviceRow(d: Device, favourite: Boolean, lastSeen: Long?, selected: Boolean = false, onClick: () -> Unit) {
     val wav = Wav.colors
     val muted = !d.online
+    Box(if (selected) Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) else Modifier) {
     GroupRow(
         title = d.name,
         subtitle = if (d.online) "${d.connection}, ${d.ip}" else if (lastSeen != null) "Last online ${formatAgo(lastSeen)}" else "Offline",
@@ -260,10 +310,11 @@ private fun DeviceRow(d: Device, favourite: Boolean, lastSeen: Long?, onClick: (
             }
         },
     )
+    }
 }
 
 @Composable
-private fun DeviceSheet(vm: AppViewModel, d: Device, list: DeviceList, onDone: () -> Unit) {
+private fun DeviceSheet(vm: AppViewModel, d: Device, list: DeviceList, onDone: () -> Unit, onClose: (() -> Unit)? = null) {
     var renaming by remember { mutableStateOf(false) }
     var limiting by remember { mutableStateOf(false) }
     var forgetting by remember { mutableStateOf(false) }
@@ -299,6 +350,7 @@ private fun DeviceSheet(vm: AppViewModel, d: Device, list: DeviceList, onDone: (
                 )
             }
             IconButton(onClick = { renaming = true }) { Icon(Icons.Rounded.Edit, "Rename") }
+            if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, "Close") }
         }
 
         if (d.online) {

@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -306,12 +309,15 @@ fun TopologyMap(
 
 @Composable
 fun DashboardHome(vm: AppViewModel) {
+    // Scroll positions live out here so they survive switching between the folded and unfolded layouts.
+    val listState = rememberLazyListState()
+    val leftScroll = rememberScrollState()
+    val rightScroll = rememberScrollState()
     val o = vm.overview
     if (o == null) {
         Column(Modifier.padding(horizontal = 16.dp)) { TabHeader("Overview"); Loading() }
         return
     }
-    val wav = Wav.colors
     val ctx = LocalContext.current
     LaunchedEffect(Unit) {
         vm.loadQuick()
@@ -326,200 +332,266 @@ fun DashboardHome(vm: AppViewModel) {
     val dl = vm.devices
     val clients = dl?.online?.size ?: o.onlineDevices
     val title = o.ssid2 ?: o.ssid5 ?: "Your network"
+    val favs = dl?.let { list -> (list.online + list.offline).filter { vm.isFavourite(it) }.sortedBy { it.name.lowercase() }.take(6) }.orEmpty()
+    val busy = dl?.online.orEmpty().filter { !it.blocked && it.downKBs + it.upKBs > 0 }.sortedByDescending { it.downKBs + it.upKBs }.take(4)
+    val header = @Composable {
+        TabHeader(
+            title,
+            if (o.internetUp) "Online, ${clients ?: 0} devices connected"
+            else if (o.wanLink) "No internet from your provider" else "Internet cable unplugged",
+            onRefresh = { vm.refreshOverview(); vm.refreshDevices(); vm.refreshMesh() },
+        )
+    }
+
+    if (LocalWide.current) {
+        // Unfolded: status and charts on the left, devices, tools and details on the right.
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                Row(
+                    Modifier.widthIn(max = WIDE_CONTENT_WIDTH).fillMaxSize().padding(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    Column(
+                        Modifier.weight(1.1f).fillMaxHeight().verticalScroll(leftScroll).padding(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        header()
+                        HealthCard(vm)
+                        HomeMap(vm, o, clients)
+                        HomeUpdates(vm, o)
+                        HomeStats(vm, dl, clients)
+                        HomeThroughput(vm)
+                    }
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().verticalScroll(rightScroll).padding(top = 20.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        HomeToggles(vm)
+                        if (favs.isNotEmpty()) HomeFavourites(vm, favs)
+                        if (busy.isNotEmpty()) HomeTopClients(vm, busy)
+                        HomeTools(vm)
+                        HomeDetails(vm, o, phone)
+                    }
+                }
+            }
+        }
+        return
+    }
 
     LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
-            TabHeader(
-                title,
-                if (o.internetUp) "Online, ${clients ?: 0} devices connected"
-                else if (o.wanLink) "No internet from your provider" else "Internet cable unplugged",
-                onRefresh = { vm.refreshOverview(); vm.refreshDevices(); vm.refreshMesh() },
-            )
-        }
-
+        item { header() }
         // ---- what's wrong, if anything
         item { HealthCard(vm) }
-
         // ---- network map
-        item {
-            Group {
-                TopologyMap(
-                    o, vm.meshNodes, clients,
-                    onInternet = { vm.openSettings(SettingsPage.INTERNET) },
-                    onRouter = { vm.tab = Tab.DEVICES },
-                    onSatellite = { vm.openSettings(SettingsPage.MESH) },
-                )
-            }
-        }
-
+        item { HomeMap(vm, o, clients) }
         if (vm.update != null) item { AppUpdateCard(vm, compact = true) }
-
-        if (o.updateAvailable) item {
-            Group {
-                GroupRow("Firmware update available", "Install the latest fixes and security patches.",
-                    icon = Icons.Rounded.SystemUpdate, iconTint = wav.activity,
-                    onClick = { vm.openSettings(SettingsPage.FIRMWARE) })
-            }
-        }
-
+        if (o.updateAvailable) item { FirmwareBanner(vm) }
         // ---- stats grid
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val score = dl?.let { experienceScore(it) }
-                DashTile("Wi-Fi experience", Modifier.weight(1f), onClick = { vm.tab = Tab.DEVICES }) {
-                    if (score == null) Text("—", style = MaterialTheme.typography.headlineMedium)
-                    else Row(verticalAlignment = Alignment.CenterVertically) {
-                        val c = when { score >= 80 -> wav.signal; score >= 60 -> wav.signal.copy(alpha = 0.75f); score >= 40 -> wav.activity; else -> wav.fault }
-                        RingGauge(score, c, 64.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Text(experienceLabel(score), style = MaterialTheme.typography.titleMedium)
-                    }
-                }
-                DashTile("Clients", Modifier.weight(1f), onClick = { vm.tab = Tab.DEVICES }) {
-                    Text("${clients ?: "—"}", style = MaterialTheme.typography.headlineLarge)
-                    if (dl != null) {
-                        val g5 = dl.online.count { it.band == 1 }
-                        val g2 = dl.online.count { it.band == 0 }
-                        val wired = dl.online.count { it.isWired }
-                        val other = dl.online.size - g5 - g2 - wired
-                        SplitBar(listOf(g5 to wav.down, (g2 + other) to wav.up, wired to MaterialTheme.colorScheme.secondary))
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Legend(wav.down, "5 GHz  $g5")
-                            Legend(wav.up, "2.4 GHz  ${g2 + other}")
-                            Legend(MaterialTheme.colorScheme.secondary, "Wired  $wired")
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            val last = vm.trafficHistory.lastOrNull()
-            DashTile("Throughput", Modifier.fillMaxWidth(), onClick = { vm.tab = Tab.DEVICES }) {
-                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                    Column {
-                        Text(formatSpeed(last?.downKBs ?: 0), style = MaterialTheme.typography.titleLarge, color = wav.down)
-                        Text("Download", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Column {
-                        Text(formatSpeed(last?.upKBs ?: 0), style = MaterialTheme.typography.titleLarge, color = wav.up)
-                        Text("Upload", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-                TrafficChart(vm.trafficHistory)
-                Text(if (vm.trafficHistory.size < 2) "The graph fills in while this screen is open." else "Last ${vm.trafficHistory.size * 10 / 60} min",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-
+        item { HomeStats(vm, dl, clients) }
+        item { HomeThroughput(vm) }
         // ---- quick toggles
-        item {
-            val guest = vm.data(Quick.GUEST)
-            val kids = vm.data(Quick.KIDS)
-            val led = vm.data(Quick.LED)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val gOn = guest?.s("guest_enable") == "1"
-                ToggleTile("Guest Wi-Fi", if (guest == null) "…" else if (gOn) "On" else "Off", Icons.Rounded.People, gOn,
-                    enabled = guest != null && !vm.busy, modifier = Modifier.weight(1f)) {
-                    if (!vm.quickGuest(it)) vm.openSettings(SettingsPage.GUEST)
-                }
-                val kOn = kids?.s("enable") == "1"
-                ToggleTile("Kids' Wi-Fi", if (kids == null) "…" else if (kOn) "On" else "Off", Icons.Rounded.ChildCare, kOn,
-                    enabled = kids != null && !vm.busy, modifier = Modifier.weight(1f)) {
-                    if (!vm.quickKids(it)) vm.openSettings(SettingsPage.KIDS)
-                }
-                val lOn = led?.s("led") == "1"
-                ToggleTile("Lights", if (led == null) "…" else if (lOn) "On" else "Off", Icons.Rounded.Lightbulb, lOn,
-                    enabled = led != null && !vm.busy, modifier = Modifier.weight(1f)) { vm.quickLights(it) }
-            }
-        }
-
+        item { HomeToggles(vm) }
         // ---- favourites
-        dl?.let { list ->
-            val favs = (list.online + list.offline).filter { vm.isFavourite(it) }.sortedBy { it.name.lowercase() }.take(6)
-            if (favs.isNotEmpty()) item {
-                GroupLabel("Favourites")
-                Group {
-                    favs.forEachIndexed { i, d ->
-                        if (i > 0) GroupDivider()
-                        val last = vm.seen[DeviceBook.key(d.mac)]?.last
-                        GroupRow(
-                            d.name,
-                            when {
-                                d.online && d.blocked -> "Online, internet blocked"
-                                d.online -> "Online, ${d.connection}"
-                                last != null -> "Offline, last online ${formatAgo(last)}"
-                                else -> "Offline"
-                            },
-                            icon = deviceIcon(d),
-                            iconTint = when {
-                                d.blocked -> wav.fault
-                                !d.online -> MaterialTheme.colorScheme.onSurfaceVariant
-                                else -> MaterialTheme.colorScheme.primary
-                            },
-                            onClick = { vm.openDevice(d) },
-                            trailing = {
-                                if (d.online && !d.blocked && d.downKBs + d.upKBs > 0) Throughput(d)
-                                else StatusDot(if (!d.online) MaterialTheme.colorScheme.outline else if (d.blocked) wav.fault else wav.signal)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
+        if (favs.isNotEmpty()) item { HomeFavourites(vm, favs) }
         // ---- top clients
-        dl?.let { list ->
-            val busy = list.online.filter { !it.blocked && it.downKBs + it.upKBs > 0 }.sortedByDescending { it.downKBs + it.upKBs }.take(4)
-            if (busy.isNotEmpty()) item {
-                GroupLabel("Top clients")
-                Group {
-                    busy.forEachIndexed { i, d ->
-                        if (i > 0) GroupDivider()
-                        GroupRow(
-                            d.name, d.connection, icon = deviceIcon(d), onClick = { vm.openDevice(d) },
-                            trailing = { Throughput(d) },
-                        )
-                    }
-                }
-            }
-        }
-
+        if (busy.isNotEmpty()) item { HomeTopClients(vm, busy) }
         // ---- tools
-        item {
-            GroupLabel("Tools")
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ActionTile("Speed test", Icons.Rounded.Bolt, Modifier.weight(1f)) { vm.openSettings(SettingsPage.SPEED_TEST) }
-                ActionTile("Signal", Icons.Rounded.NetworkWifi, Modifier.weight(1f)) { vm.openSettings(SettingsPage.SIGNAL) }
-                ActionTile("Share Wi-Fi", Icons.Rounded.QrCode2, Modifier.weight(1f)) { vm.openSettings(SettingsPage.SHARE_WIFI) }
+        item { HomeTools(vm) }
+        // ---- details
+        item { HomeDetails(vm, o, phone) }
+    }
+}
+
+@Composable
+private fun HomeMap(vm: AppViewModel, o: Overview, clients: Int?) {
+    Group {
+        TopologyMap(
+            o, vm.meshNodes, clients,
+            onInternet = { vm.openSettings(SettingsPage.INTERNET) },
+            onRouter = { vm.tab = Tab.DEVICES },
+            onSatellite = { vm.openSettings(SettingsPage.MESH) },
+        )
+    }
+}
+
+/** App and firmware update banners, for the wide layout where they share one column slot. */
+@Composable
+private fun HomeUpdates(vm: AppViewModel, o: Overview) {
+    if (vm.update != null) AppUpdateCard(vm, compact = true)
+    if (o.updateAvailable) FirmwareBanner(vm)
+}
+
+@Composable
+private fun FirmwareBanner(vm: AppViewModel) {
+    Group {
+        GroupRow("Firmware update available", "Install the latest fixes and security patches.",
+            icon = Icons.Rounded.SystemUpdate, iconTint = Wav.colors.activity,
+            onClick = { vm.openSettings(SettingsPage.FIRMWARE) })
+    }
+}
+
+@Composable
+private fun HomeStats(vm: AppViewModel, dl: DeviceList?, clients: Int?) {
+    val wav = Wav.colors
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val score = dl?.let { experienceScore(it) }
+        DashTile("Wi-Fi experience", Modifier.weight(1f), onClick = { vm.tab = Tab.DEVICES }) {
+            if (score == null) Text("—", style = MaterialTheme.typography.headlineMedium)
+            else Row(verticalAlignment = Alignment.CenterVertically) {
+                val c = when { score >= 80 -> wav.signal; score >= 60 -> wav.signal.copy(alpha = 0.75f); score >= 40 -> wav.activity; else -> wav.fault }
+                RingGauge(score, c, 64.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(experienceLabel(score), style = MaterialTheme.typography.titleMedium)
             }
         }
-
-        // ---- details
-        item {
-            GroupLabel("Details")
-            Group {
-                val p = phone
-                GroupRow(
-                    if (p != null) "This phone: ${p.verdict.lowercase()} signal" else "This phone isn't on Wi-Fi",
-                    if (p != null) "${p.rssi} dBm on ${p.band}, ${p.linkMbps} Mbps link" else "Join your Wi-Fi to see its signal",
-                    icon = Icons.Rounded.Wifi, onClick = { vm.openSettings(SettingsPage.SIGNAL) },
-                    trailing = { if (p != null) SignalBars(p.quality) },
-                )
-                GroupDivider()
-                GroupRow(o.wanType, listOfNotNull(o.wanIp, o.gateway?.let { "gateway $it" }).joinToString(", ").ifEmpty { "Internet connection" },
-                    icon = Icons.Rounded.Public, onClick = { vm.openSettings(SettingsPage.INTERNET) })
-                GroupDivider()
-                GroupRow("${o.model?.let { "Wavlink $it" } ?: "Router"}, ${o.modeLabel.lowercase()} mode",
-                    listOfNotNull(o.firmware, vm.host).joinToString(", "),
-                    icon = Icons.Rounded.Memory, onClick = { vm.openSettings(SettingsPage.FIRMWARE) })
-                if (o.uptimeSec != null) {
-                    GroupDivider()
-                    GroupRow(formatDuration(o.uptimeSec), "Running since the last restart", icon = Icons.Rounded.Timer)
+        DashTile("Clients", Modifier.weight(1f), onClick = { vm.tab = Tab.DEVICES }) {
+            Text("${clients ?: "—"}", style = MaterialTheme.typography.headlineLarge)
+            if (dl != null) {
+                val g5 = dl.online.count { it.band == 1 }
+                val g2 = dl.online.count { it.band == 0 }
+                val wired = dl.online.count { it.isWired }
+                val other = dl.online.size - g5 - g2 - wired
+                SplitBar(listOf(g5 to wav.down, (g2 + other) to wav.up, wired to MaterialTheme.colorScheme.secondary))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Legend(wav.down, "5 GHz  $g5")
+                    Legend(wav.up, "2.4 GHz  ${g2 + other}")
+                    Legend(MaterialTheme.colorScheme.secondary, "Wired  $wired")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeThroughput(vm: AppViewModel) {
+    val wav = Wav.colors
+    val last = vm.trafficHistory.lastOrNull()
+    DashTile("Throughput", Modifier.fillMaxWidth(), onClick = { vm.tab = Tab.DEVICES }) {
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Column {
+                Text(formatSpeed(last?.downKBs ?: 0), style = MaterialTheme.typography.titleLarge, color = wav.down)
+                Text("Download", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Column {
+                Text(formatSpeed(last?.upKBs ?: 0), style = MaterialTheme.typography.titleLarge, color = wav.up)
+                Text("Upload", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        TrafficChart(vm.trafficHistory)
+        Text(if (vm.trafficHistory.size < 2) "The graph fills in while this screen is open." else "Last ${vm.trafficHistory.size * 10 / 60} min",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun HomeToggles(vm: AppViewModel) {
+    val guest = vm.data(Quick.GUEST)
+    val kids = vm.data(Quick.KIDS)
+    val led = vm.data(Quick.LED)
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val gOn = guest?.s("guest_enable") == "1"
+        ToggleTile("Guest Wi-Fi", if (guest == null) "…" else if (gOn) "On" else "Off", Icons.Rounded.People, gOn,
+            enabled = guest != null && !vm.busy, modifier = Modifier.weight(1f)) {
+            if (!vm.quickGuest(it)) vm.openSettings(SettingsPage.GUEST)
+        }
+        val kOn = kids?.s("enable") == "1"
+        ToggleTile("Kids' Wi-Fi", if (kids == null) "…" else if (kOn) "On" else "Off", Icons.Rounded.ChildCare, kOn,
+            enabled = kids != null && !vm.busy, modifier = Modifier.weight(1f)) {
+            if (!vm.quickKids(it)) vm.openSettings(SettingsPage.KIDS)
+        }
+        val lOn = led?.s("led") == "1"
+        ToggleTile("Lights", if (led == null) "…" else if (lOn) "On" else "Off", Icons.Rounded.Lightbulb, lOn,
+            enabled = led != null && !vm.busy, modifier = Modifier.weight(1f)) { vm.quickLights(it) }
+    }
+}
+
+@Composable
+private fun HomeFavourites(vm: AppViewModel, favs: List<Device>) {
+    val wav = Wav.colors
+    Column {
+        GroupLabel("Favourites")
+        Group {
+            favs.forEachIndexed { i, d ->
+                if (i > 0) GroupDivider()
+                val last = vm.seen[DeviceBook.key(d.mac)]?.last
+                GroupRow(
+                    d.name,
+                    when {
+                        d.online && d.blocked -> "Online, internet blocked"
+                        d.online -> "Online, ${d.connection}"
+                        last != null -> "Offline, last online ${formatAgo(last)}"
+                        else -> "Offline"
+                    },
+                    icon = deviceIcon(d),
+                    iconTint = when {
+                        d.blocked -> wav.fault
+                        !d.online -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.primary
+                    },
+                    onClick = { vm.openDevice(d) },
+                    trailing = {
+                        if (d.online && !d.blocked && d.downKBs + d.upKBs > 0) Throughput(d)
+                        else StatusDot(if (!d.online) MaterialTheme.colorScheme.outline else if (d.blocked) wav.fault else wav.signal)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTopClients(vm: AppViewModel, busy: List<Device>) {
+    Column {
+        GroupLabel("Top clients")
+        Group {
+            busy.forEachIndexed { i, d ->
+                if (i > 0) GroupDivider()
+                GroupRow(
+                    d.name, d.connection, icon = deviceIcon(d), onClick = { vm.openDevice(d) },
+                    trailing = { Throughput(d) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTools(vm: AppViewModel) {
+    Column {
+        GroupLabel("Tools")
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ActionTile("Speed test", Icons.Rounded.Bolt, Modifier.weight(1f)) { vm.openSettings(SettingsPage.SPEED_TEST) }
+            ActionTile("Signal", Icons.Rounded.NetworkWifi, Modifier.weight(1f)) { vm.openSettings(SettingsPage.SIGNAL) }
+            ActionTile("Share Wi-Fi", Icons.Rounded.QrCode2, Modifier.weight(1f)) { vm.openSettings(SettingsPage.SHARE_WIFI) }
+        }
+    }
+}
+
+@Composable
+private fun HomeDetails(vm: AppViewModel, o: Overview, p: PhoneLink?) {
+    Column {
+        GroupLabel("Details")
+        Group {
+            GroupRow(
+                if (p != null) "This phone: ${p.verdict.lowercase()} signal" else "This phone isn't on Wi-Fi",
+                if (p != null) "${p.rssi} dBm on ${p.band}, ${p.linkMbps} Mbps link" else "Join your Wi-Fi to see its signal",
+                icon = Icons.Rounded.Wifi, onClick = { vm.openSettings(SettingsPage.SIGNAL) },
+                trailing = { if (p != null) SignalBars(p.quality) },
+            )
+            GroupDivider()
+            GroupRow(o.wanType, listOfNotNull(o.wanIp, o.gateway?.let { "gateway $it" }).joinToString(", ").ifEmpty { "Internet connection" },
+                icon = Icons.Rounded.Public, onClick = { vm.openSettings(SettingsPage.INTERNET) })
+            GroupDivider()
+            GroupRow("${o.model?.let { "Wavlink $it" } ?: "Router"}, ${o.modeLabel.lowercase()} mode",
+                listOfNotNull(o.firmware, vm.host).joinToString(", "),
+                icon = Icons.Rounded.Memory, onClick = { vm.openSettings(SettingsPage.FIRMWARE) })
+            if (o.uptimeSec != null) {
+                GroupDivider()
+                GroupRow(formatDuration(o.uptimeSec), "Running since the last restart", icon = Icons.Rounded.Timer)
             }
         }
     }

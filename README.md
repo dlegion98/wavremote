@@ -66,6 +66,10 @@ router's web UI scripts.
   This is kept on the phone only.
 - Tap an IP or MAC address to copy it. The device list remembers its sort order.
 
+## Folding phones (v1.4)
+- On an unfolded phone or a tablet the tabs move to a side rail, Overview and Devices use two columns,
+  and settings pages are centred. It switches by itself when you fold or unfold, and keeps your place.
+
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each update.
 
 ## API notes (protocol.csp)

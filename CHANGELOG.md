@@ -1,5 +1,23 @@
 # Changelog
 
+## 1 December 2026
+
+New
+- Folding phones and tablets. When you unfold the phone (or use a tablet), the app switches to a wide layout by itself, and back again when you fold it, without losing your place.
+  - The tabs move from the bottom bar to a rail down the left side.
+  - Overview shows two columns: status, map and charts on the left; quick controls, favourites, top clients, tools and details on the right.
+  - Devices shows the list on the left and the chosen device's details in a panel on the right, instead of a pop-up sheet.
+  - Wi-Fi, More, every settings page, sign-in and the router search are centred at a comfortable width instead of stretching edge to edge.
+- Folded, the app looks and works exactly as before.
+
+Improved
+- The open device, your search and the filter on Devices are kept when you fold or unfold the phone, and the list keeps its scroll position.
+- The app no longer restarts its screen if the display density changes when you switch screens.
+- Screen readers now announce the tabs as tabs and say which one is selected.
+
+Notes
+- Home-screen widgets already stretch to fill the wider unfolded sizes, so they're unchanged.
+
 ## 25 November 2026
 
 New
